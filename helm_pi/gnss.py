@@ -163,6 +163,21 @@ def parse_rmc(sentence: str) -> Optional[dict]:
     }
 
 
+def parse_gsv(sentence: str) -> Optional[tuple[str, int]]:
+    if not verify_nmea_checksum(sentence):
+        return None
+    body = sentence.strip()[1:].split("*", 1)[0]
+    parts = body.split(",")
+    if len(parts) < 4 or not parts[0].endswith("GSV"):
+        return None
+    talker = parts[0][:2]
+    try:
+        in_view = int(parts[3]) if parts[3] else 0
+    except ValueError:
+        return None
+    return talker, max(0, in_view)
+
+
 def find_gnss_port(configured: str) -> Optional[str]:
     if configured and configured.lower() != "auto":
         return configured if os.path.exists(configured) else None
@@ -193,7 +208,9 @@ class GnssService:
         self._serial_handle = None
 
         self._active_port: Optional[str] = None
+        self._last_source: Optional[str] = None
         self._last_gga_line: Optional[str] = None
+        self._gsv_counts: dict[str, tuple[int, float]] = {}
         self._ntrip_state: str = "configured" if self._ntrip.enabled else "disabled"
         self._fix: dict = {
             "lat": None,
@@ -230,7 +247,13 @@ class GnssService:
             self._thread.join(timeout=1.5)
         self._thread = None
 
-    def ingest_nmea(self, sentence: str, now_mono: Optional[float] = None, now_ms: Optional[int] = None) -> None:
+    def ingest_nmea(
+        self,
+        sentence: str,
+        now_mono: Optional[float] = None,
+        now_ms: Optional[int] = None,
+        source: str = "serial",
+    ) -> None:
         mono = time.monotonic() if now_mono is None else now_mono
         ms = int(time.time() * 1000) if now_ms is None else now_ms
         gga = parse_gga(sentence)
@@ -240,6 +263,7 @@ class GnssService:
                 self._fix["updated_mono"] = mono
                 self._fix["timestamp_ms"] = ms
                 self._last_gga_line = sentence.strip()
+                self._last_source = source
             return
         rmc = parse_rmc(sentence)
         if rmc is not None:
@@ -247,13 +271,26 @@ class GnssService:
                 self._fix.update(rmc)
                 self._fix["updated_mono"] = mono
                 self._fix["timestamp_ms"] = ms
+                self._last_source = source
+            return
+        gsv = parse_gsv(sentence)
+        if gsv is not None:
+            talker, count = gsv
+            with self._lock:
+                self._gsv_counts[talker] = (count, mono)
+                self._fix["updated_mono"] = mono
+                self._last_source = source
 
     def snapshot(self, now_mono: Optional[float] = None) -> dict:
         mono = time.monotonic() if now_mono is None else now_mono
         with self._lock:
             fix = dict(self._fix)
             port = self._active_port
+            source = self._last_source
             ntrip_state = self._ntrip_state
+            sats_in_view = sum(
+                cnt for cnt, ts in self._gsv_counts.values() if (mono - ts) <= self._stale_s * 2
+            )
 
         updated = fix["updated_mono"]
         age_s = (mono - updated) if updated > 0 else float("inf")
@@ -263,6 +300,9 @@ class GnssService:
         if fresh and has_coords:
             status = "fix"
             label = fix["rtk_label"]
+        elif fresh:
+            status = "no_fix"
+            label = "Searching"
         elif port is None:
             status = "disconnected"
             label = "No GNSS"
@@ -280,10 +320,11 @@ class GnssService:
             "fix_quality": fix["fix_quality"] if fresh else 0,
             "rtk_label": label,
             "satellites": fix["satellites"] if fresh else 0,
+            "sats_in_view": sats_in_view if fresh else 0,
             "hdop": fix["hdop"] if fresh else None,
             "age_ms": int(age_s * 1000) if updated > 0 else None,
             "timestamp_ms": fix["timestamp_ms"] if fresh else None,
-            "port": port,
+            "port": port or (source if fresh else None),
             "ntrip": ntrip_state,
         }
 

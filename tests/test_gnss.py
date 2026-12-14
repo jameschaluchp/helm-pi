@@ -64,3 +64,20 @@ def test_build_ntrip_request_includes_mount_and_auth():
     assert req.startswith("GET /EXAMPLE_BASE HTTP/1.0\r\n")
     assert "Host: caster.example.invalid:2101\r\n" in req
     assert "Authorization: Basic " in req
+
+
+def test_gsv_tracks_satellites_in_view_while_searching():
+    svc = GnssService(port_spec="", ntrip=NtripConfig(), stale_s=5.0)
+    gga_no_fix = _nmea("GNGGA,120000.00,,,,,0,00,99.99,,,,,,")
+    gpgsv = _nmea("GPGSV,1,1,05,01,40,120,30,02,35,200,28,03,20,080,25,04,15,310,22")
+    gagsv = _nmea("GAGSV,1,1,03,11,50,060,32,12,25,180,27,13,10,240,21")
+    svc.ingest_nmea(gga_no_fix, now_mono=50.0, now_ms=50000, source="bridge")
+    svc.ingest_nmea(gpgsv, now_mono=50.1, now_ms=50100, source="bridge")
+    svc.ingest_nmea(gagsv, now_mono=50.2, now_ms=50200, source="bridge")
+
+    snap = svc.snapshot(now_mono=51.0)
+    assert snap["status"] == "no_fix"
+    assert snap["rtk_label"] == "Searching"
+    assert snap["sats_in_view"] == 8
+    assert snap["port"] == "bridge"
+

@@ -139,6 +139,8 @@ def create_app(
             "gnss_status": gnss_snap["status"],
             "gnss_label": gnss_snap["rtk_label"],
             "gnss_satellites": gnss_snap["satellites"],
+            "gnss_sats_in_view": gnss_snap["sats_in_view"],
+            "gnss_port": gnss_snap["port"],
             "ntrip": gnss_snap["ntrip"],
         })
         return state
@@ -154,6 +156,18 @@ def create_app(
         snap = gnss_svc.snapshot()
         code = 200 if snap["status"] == "fix" else 503
         return web.json_response(snap, status=code, headers={"Cache-Control": "no-store"})
+
+    async def handle_location_nmea(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        body = await request.text()
+        accepted = 0
+        for raw in body.splitlines():
+            line = raw.strip()
+            if line.startswith("$"):
+                gnss_svc.ingest_nmea(line, source="bridge")
+                accepted += 1
+        return web.json_response({"accepted": accepted, "gnss": gnss_svc.snapshot()}, headers={"Cache-Control": "no-store"})
 
     async def handle_teleop(request: web.Request) -> web.StreamResponse:
         if not check_auth(request, expected_token):
@@ -196,6 +210,7 @@ def create_app(
 
     app.router.add_get("/api/status", handle_status)
     app.router.add_get("/api/location", handle_location)
+    app.router.add_post("/api/location/nmea", handle_location_nmea)
     app.router.add_get("/api/teleop", handle_teleop)
     return app
 

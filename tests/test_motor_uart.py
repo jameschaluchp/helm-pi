@@ -1,4 +1,4 @@
-from helm_pi.motor import encode_motor_cmd, parse_uno_status, xor_checksum
+from helm_pi.motor import ArduinoMotorDriver, encode_motor_cmd, parse_uno_status, xor_checksum
 
 
 def test_encode_motor_cmd_checksum_and_clamp():
@@ -23,3 +23,15 @@ def test_parse_uno_status_valid_and_invalid():
     estop = parse_uno_status("OK 0 0 S S 1")
     assert estop is not None and estop["estop"] is True
     assert parse_uno_status("ERR CRC") is None
+
+
+def test_motor_log_records_changes_without_flooding():
+    drv = ArduinoMotorDriver(port_spec="")
+    drv._record_log("S", "OK 0 0 S S 0", force=True)
+    drv._record_log("S", "OK 0 0 S S 0")
+    drv._record_log("M 128 128 32", "OK 128 128 F F 0")
+    logs = drv.recent_logs(10)
+    assert len(logs) == 2
+    assert logs[0]["tx"] == "S"
+    assert logs[1]["rx"] == "OK 128 128 F F 0"
+

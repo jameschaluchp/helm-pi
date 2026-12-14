@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections import deque
 import glob
 import os
 import threading
@@ -124,6 +125,9 @@ class ArduinoMotorDriver(MotorDriver):
         self._echo_dir_l = "S"
         self._echo_dir_r = "S"
         self._echo_estop = False
+        self._log: deque[dict] = deque(maxlen=60)
+        self._last_logged_pair: Optional[tuple[str, str]] = None
+        self._last_log_mono: float = 0.0
 
     @property
     def mode(self) -> str:
@@ -176,6 +180,30 @@ class ArduinoMotorDriver(MotorDriver):
         with self._lock:
             return self._echo_estop if self._connected else False
 
+    def recent_logs(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            items = list(self._log)
+        return items[-max(1, limit):]
+
+    def _record_log(self, tx: str, rx: str, force: bool = False) -> None:
+        now_m = time.monotonic()
+        pair = (tx, rx)
+        # Log every state change immediately; keep heartbeats quiet unless moving or >2s elapsed.
+        moving = not tx.startswith("S")
+        if not force and pair == self._last_logged_pair and (not moving or (now_m - self._last_log_mono) < 0.5):
+            if (now_m - self._last_log_mono) < 3.0:
+                return
+        self._last_logged_pair = pair
+        self._last_log_mono = now_m
+        entry = {
+            "ts_ms": int(time.time() * 1000),
+            "t": time.strftime("%H:%M:%S"),
+            "tx": tx,
+            "rx": rx,
+        }
+        with self._lock:
+            self._log.append(entry)
+
     def start(self) -> None:
         if serial is None:
             return
@@ -213,8 +241,15 @@ class ArduinoMotorDriver(MotorDriver):
                     if self._stop_event.is_set():
                         break
                     ser.reset_input_buffer()
+                    ser.write(b"V\n")
+                    ser.flush()
+                    info_rx = ser.readline().decode("ascii", errors="ignore").strip()
+                    if info_rx:
+                        self._record_log("V", info_rx, force=True)
                     ser.write(b"S\n")
                     ser.flush()
+                    init_rx = ser.readline().decode("ascii", errors="ignore").strip()
+                    self._record_log("S", init_rx or "(no reply)", force=True)
                     with self._lock:
                         self._active_port = port
                         self._connected = True
@@ -226,11 +261,13 @@ class ArduinoMotorDriver(MotorDriver):
                             payload = b"S\n"
                         else:
                             payload, _, _ = encode_motor_cmd(tl, tr)
+                        tx_text = payload.decode("ascii").strip()
                         ser.write(payload)
                         ser.flush()
                         raw = ser.readline()
-                        if raw:
-                            parsed = parse_uno_status(raw.decode("ascii", errors="ignore"))
+                        rx_text = raw.decode("ascii", errors="ignore").strip() if raw else ""
+                        if rx_text:
+                            parsed = parse_uno_status(rx_text)
                             if parsed is not None:
                                 with self._lock:
                                     self._echo_left_pwm = parsed["left_pwm"]
@@ -238,6 +275,7 @@ class ArduinoMotorDriver(MotorDriver):
                                     self._echo_dir_l = parsed["dir_l"]
                                     self._echo_dir_r = parsed["dir_r"]
                                     self._echo_estop = parsed["estop"]
+                        self._record_log(tx_text, rx_text or "TIMEOUT")
                         self._stop_event.wait(0.05)
                     try:
                         ser.write(b"S\n")

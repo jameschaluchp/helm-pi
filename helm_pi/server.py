@@ -80,7 +80,25 @@ def create_app(
     gnss: GnssService | None = None,
     motor_driver: MotorDriver | None = None,
 ) -> web.Application:
-    app = web.Application()
+    cors_origin = os.environ.get("HELM_CORS_ORIGIN", "").strip()
+
+    @web.middleware
+    async def cors_middleware(request: web.Request, handler):
+        if cors_origin and request.method == "OPTIONS":
+            return web.Response(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": cors_origin,
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                },
+            )
+        resp = await handler(request)
+        if cors_origin:
+            resp.headers["Access-Control-Allow-Origin"] = cors_origin
+        return resp
+
+    app = web.Application(middlewares=[cors_middleware])
     safety = gate or SafetyGate(SafetyConfig())
     motor = motor_driver or ArduinoMotorDriver()
     gnss_svc = gnss or GnssService()
@@ -149,6 +167,10 @@ def create_app(
             "motor_right_pwm": getattr(motor, "right_pwm", 0),
             "motor_dir_l": getattr(motor, "dir_l", "S"),
             "motor_dir_r": getattr(motor, "dir_r", "S"),
+            "motor_log": [
+                f"{e['t']}  {e['tx']}  ->  {e['rx']}"
+                for e in (motor.recent_logs(6) if hasattr(motor, "recent_logs") else [])
+            ],
             "gnss_status": gnss_snap["status"],
             "gnss_label": gnss_snap["rtk_label"],
             "gnss_satellites": gnss_snap["satellites"],
@@ -157,6 +179,70 @@ def create_app(
             "ntrip": gnss_snap["ntrip"],
         })
         return state
+
+    async def handle_info(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        cfg = safety.config
+        return web.json_response(
+            {
+                "service": "helm-pi",
+                "protocol_version": "1.0",
+                "auth": "Bearer token (API/WSS) · Basic viewer:<token> (WHEP)",
+                "endpoints": {
+                    "info": "GET /api/info",
+                    "status": "GET /api/status",
+                    "location": "GET /api/location",
+                    "location_ingest": "POST /api/location/nmea",
+                    "motor_log": "GET /api/motor/log",
+                    "teleop_ws": "WSS /api/teleop",
+                    "teleop_http": "POST /api/teleop/cmd",
+                },
+                "video": {
+                    "protocol": "WHEP (WebRTC)",
+                    "port": 8889,
+                    "paths": ["/front/whep", "/rear/whep"],
+                },
+                "safety": {
+                    "max_linear_mps": cfg.max_linear_mps,
+                    "max_angular_rps": cfg.max_angular_rps,
+                    "deadman_timeout_ms": int(cfg.deadman_timeout_s * 1000),
+                },
+                "motor": {
+                    "mode": getattr(motor, "mode", "dry_run"),
+                    "protocol": "helm-uno-ascii-1.0",
+                },
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_motor_log(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        entries = motor.recent_logs(60) if hasattr(motor, "recent_logs") else []
+        return web.json_response(
+            {"motor_mode": getattr(motor, "mode", "dry_run"), "entries": entries},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_teleop_cmd(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        if data.get("stop"):
+            safety.stop_now()
+        else:
+            safety.receive_cmd(
+                linear_mps=float(data.get("linear_mps", 0.0)),
+                angular_rps=float(data.get("angular_rps", 0.0)),
+                hold=bool(data.get("hold", False)),
+                brake=bool(data.get("brake", False)),
+                now_s=time.monotonic(),
+            )
+        return web.json_response(current_status(), headers={"Cache-Control": "no-store"})
 
     async def handle_status(request: web.Request) -> web.Response:
         if not check_auth(request, expected_token):
@@ -221,9 +307,12 @@ def create_app(
             motor.stop_all()
         return ws
 
+    app.router.add_get("/api/info", handle_info)
     app.router.add_get("/api/status", handle_status)
     app.router.add_get("/api/location", handle_location)
     app.router.add_post("/api/location/nmea", handle_location_nmea)
+    app.router.add_get("/api/motor/log", handle_motor_log)
+    app.router.add_post("/api/teleop/cmd", handle_teleop_cmd)
     app.router.add_get("/api/teleop", handle_teleop)
     return app
 

@@ -19,3 +19,8 @@ sudo systemctl enable --now helm-media helm-camera@front helm-camera@rear helm-s
 ```sh
 pytest -q
 ```
+
+## Open API (TLS `:8891`, Bearer token)
+
+- `GET /api/info` · `GET /api/status` · `GET /api/location` · `GET /api/motor/log`
+- `WSS /api/teleop` · `POST /api/teleop/cmd` (set `HELM_CORS_ORIGIN` for web apps)

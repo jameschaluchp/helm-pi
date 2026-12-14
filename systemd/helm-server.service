@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=james
+User=REPLACE_WITH_USER
 WorkingDirectory=/opt/helm
 Environment=PYTHONPATH=/opt/helm
 Environment=HELM_BIND_HOST=0.0.0.0

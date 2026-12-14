@@ -4,7 +4,7 @@ After=helm-media.service
 Requires=helm-media.service
 
 [Service]
-User=james
+User=REPLACE_WITH_USER
 SupplementaryGroups=video
 EnvironmentFile=/etc/helm/%i.env
 ExecStart=/opt/helm/scripts/publish-camera.sh %i

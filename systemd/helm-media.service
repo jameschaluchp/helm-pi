@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=james
+User=REPLACE_WITH_USER
 ExecStart=/usr/local/bin/mediamtx /etc/helm/mediamtx.yml
 Restart=always
 RestartSec=2

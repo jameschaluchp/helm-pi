@@ -60,6 +60,56 @@ def parse_uno_status(line: str) -> Optional[dict]:
         return None
 
 
+def format_motor_log_entry(entry: dict) -> str:
+    t = entry.get("t", "")
+    tx = entry.get("tx", "")
+    rx = entry.get("rx", "")
+
+    if rx.startswith("INFO "):
+        return f"{t}  Connected  ({rx[5:]})"
+    if rx in ("", "TIMEOUT", "(no reply)"):
+        return f"{t}  No reply from Arduino"
+    if rx.startswith("ERR"):
+        return f"{t}  Error ({rx})"
+
+    parsed = parse_uno_status(rx)
+    if parsed is None:
+        return f"{t}  {tx} -> {rx}"
+
+    if parsed["estop"]:
+        return f"{t}  E-STOP     Motors locked"
+
+    lp = parsed["left_pwm"]
+    rp = parsed["right_pwm"]
+    dl = parsed["dir_l"]
+    dr = parsed["dir_r"]
+    lpct = round(abs(lp) * 100 / 255)
+    rpct = round(abs(rp) * 100 / 255)
+
+    def side(pct: int, d: str) -> str:
+        if pct == 0 or d == "S":
+            return "0%"
+        return f"{pct}% {'Fwd' if d == 'F' else 'Rev'}"
+
+    if lp == 0 and rp == 0:
+        action = "Stopped"
+    elif lp > 0 and rp > 0:
+        if abs(lp - rp) <= 15:
+            action = "Forward"
+        elif lp < rp:
+            action = "Fwd Left"
+        else:
+            action = "Fwd Right"
+    elif lp < 0 and rp < 0:
+        action = "Reverse"
+    elif lp < rp:
+        action = "Turn Left"
+    else:
+        action = "Turn Right"
+
+    return f"{t}  {action:<10} L: {side(lpct, dl)} · R: {side(rpct, dr)}"
+
+
 def find_arduino_port(configured: str) -> Optional[str]:
     if configured and configured.lower() != "auto":
         return configured if os.path.exists(configured) else None

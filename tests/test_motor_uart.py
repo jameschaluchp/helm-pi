@@ -1,4 +1,4 @@
-from helm_pi.motor import ArduinoMotorDriver, encode_motor_cmd, parse_uno_status, xor_checksum
+from helm_pi.motor import ArduinoMotorDriver, encode_motor_cmd, format_motor_log_entry, parse_uno_status, xor_checksum
 
 
 def test_encode_motor_cmd_checksum_and_clamp():
@@ -34,4 +34,14 @@ def test_motor_log_records_changes_without_flooding():
     assert len(logs) == 2
     assert logs[0]["tx"] == "S"
     assert logs[1]["rx"] == "OK 128 128 F F 0"
+
+
+def test_format_motor_log_entry_human_readable():
+    fwd = format_motor_log_entry({"t": "12:00:01", "tx": "M 128 128 4D", "rx": "OK 128 128 F F 0"})
+    assert "Forward" in fwd and "L: 50% Fwd" in fwd and "R: 50% Fwd" in fwd
+    left = format_motor_log_entry({"t": "12:00:02", "tx": "M -128 128 60", "rx": "OK -128 128 R F 0"})
+    assert "Turn Left" in left and "L: 50% Rev" in left and "R: 50% Fwd" in left
+    stop = format_motor_log_entry({"t": "12:00:03", "tx": "S", "rx": "OK 0 0 S S 0"})
+    assert "Stopped" in stop and "L: 0%" in stop
+
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from helm_pi.gnss import GnssService
-from helm_pi.motor import ArduinoMotorDriver, MotorDriver, diff_drive_mix
+from helm_pi.motor import ArduinoMotorDriver, MotorDriver, diff_drive_mix, format_motor_log_entry
 from helm_pi.safety import SafetyConfig, SafetyGate
 
 
@@ -168,7 +168,7 @@ def create_app(
             "motor_dir_l": getattr(motor, "dir_l", "S"),
             "motor_dir_r": getattr(motor, "dir_r", "S"),
             "motor_log": [
-                f"{e['t']}  {e['tx']}  ->  {e['rx']}"
+                format_motor_log_entry(e)
                 for e in (motor.recent_logs(6) if hasattr(motor, "recent_logs") else [])
             ],
             "gnss_status": gnss_snap["status"],

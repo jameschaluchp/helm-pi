@@ -22,6 +22,49 @@ def read_pi_temperature_c() -> float | None:
         return None
 
 
+def read_pi_memory_mb() -> tuple[int | None, int | None]:
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.exists():
+        return None, None
+    try:
+        vals: dict[str, int] = {}
+        for line in meminfo.read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].rstrip(":") in ("MemTotal", "MemAvailable"):
+                vals[parts[0].rstrip(":")] = int(parts[1])
+        total_kb = vals.get("MemTotal")
+        avail_kb = vals.get("MemAvailable")
+        if total_kb and avail_kb is not None:
+            return (total_kb - avail_kb) // 1024, total_kb // 1024
+    except (OSError, ValueError):
+        pass
+    return None, None
+
+
+class CpuSampler:
+    def __init__(self):
+        self._prev: tuple[int, int] | None = None
+        self.percent: float | None = None
+
+    def sample(self) -> float | None:
+        stat = Path("/proc/stat")
+        if not stat.exists():
+            return None
+        try:
+            fields = [int(x) for x in stat.read_text().splitlines()[0].split()[1:8]]
+            idle = fields[3] + fields[4]
+            total = sum(fields)
+            if self._prev is not None:
+                dt = total - self._prev[0]
+                di = idle - self._prev[1]
+                if dt > 0:
+                    self.percent = round(100.0 * (dt - di) / dt, 1)
+            self._prev = (total, idle)
+        except (OSError, ValueError, IndexError):
+            pass
+        return self.percent
+
+
 def check_auth(request: web.Request, expected_token: str) -> bool:
     if not expected_token:
         return False
@@ -34,10 +77,12 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
     app = web.Application()
     safety = gate or SafetyGate(SafetyConfig())
     motor = DryRunMotorDriver()
+    cpu_sampler = CpuSampler()
     app["safety"] = safety
     app["motor"] = motor
 
     async def watchdog_loop(app_ref: web.Application) -> None:
+        tick = 0
         try:
             while True:
                 lin, ang, _ = safety.evaluate(time.monotonic())
@@ -46,6 +91,9 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
                 else:
                     left, right = diff_drive_mix(lin, ang)
                     motor.set_wheels(left, right)
+                tick = (tick + 1) % 20
+                if tick == 0:
+                    cpu_sampler.sample()
                 await asyncio.sleep(0.05)
         except asyncio.CancelledError:
             motor.stop_all()
@@ -68,9 +116,13 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
 
     def current_status() -> dict:
         _, _, state = safety.evaluate(time.monotonic())
+        mem_used_mb, mem_total_mb = read_pi_memory_mb()
         state.update({
             "timestamp_ms": int(time.time() * 1000),
             "temperature_c": read_pi_temperature_c(),
+            "cpu_pct": cpu_sampler.percent,
+            "mem_used_mb": mem_used_mb,
+            "mem_total_mb": mem_total_mb,
             "motor_mode": "dry_run",
             "left_norm": motor.left,
             "right_norm": motor.right,

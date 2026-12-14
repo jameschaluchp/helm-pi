@@ -15,7 +15,8 @@ exec /usr/bin/gst-launch-1.0 -e \
   "image/jpeg,width=${WIDTH},height=${HEIGHT},framerate=${FPS}/1" ! \
   jpegdec ! videoconvert ! "video/x-raw,format=I420" ! \
   x264enc tune=zerolatency speed-preset=ultrafast threads=2 bitrate="${BITRATE}" \
-    key-int-max="${FPS}" bframes=0 byte-stream=true ! \
+    vbv-buf-capacity=300 key-int-max="${FPS}" bframes=0 byte-stream=true \
+    option-string="slice-max-size=950" ! \
   "video/x-h264,profile=constrained-baseline" ! \
   h264parse config-interval=1 ! \
   rtspclientsink location="${RTSP_URL}" protocols=tcp latency=0

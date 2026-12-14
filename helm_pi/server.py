@@ -8,6 +8,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from helm_pi.gnss import GnssService
 from helm_pi.motor import DryRunMotorDriver, diff_drive_mix
 from helm_pi.safety import SafetyConfig, SafetyGate
 
@@ -73,13 +74,19 @@ def check_auth(request: web.Request, expected_token: str) -> bool:
     return hmac.compare_digest(provided.encode(), expected.encode())
 
 
-def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Application:
+def create_app(
+    expected_token: str,
+    gate: SafetyGate | None = None,
+    gnss: GnssService | None = None,
+) -> web.Application:
     app = web.Application()
     safety = gate or SafetyGate(SafetyConfig())
     motor = DryRunMotorDriver()
+    gnss_svc = gnss or GnssService()
     cpu_sampler = CpuSampler()
     app["safety"] = safety
     app["motor"] = motor
+    app["gnss"] = gnss_svc
 
     async def watchdog_loop(app_ref: web.Application) -> None:
         tick = 0
@@ -100,6 +107,7 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
 
     async def on_startup(app_ref: web.Application) -> None:
         app_ref["watchdog_task"] = asyncio.create_task(watchdog_loop(app_ref))
+        gnss_svc.start(asyncio.get_running_loop())
 
     async def on_cleanup(app_ref: web.Application) -> None:
         task = app_ref.get("watchdog_task")
@@ -109,6 +117,7 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
                 await task
             except asyncio.CancelledError:
                 pass
+        await gnss_svc.stop()
         motor.stop_all()
 
     app.on_startup.append(on_startup)
@@ -117,6 +126,7 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
     def current_status() -> dict:
         _, _, state = safety.evaluate(time.monotonic())
         mem_used_mb, mem_total_mb = read_pi_memory_mb()
+        gnss_snap = gnss_svc.snapshot()
         state.update({
             "timestamp_ms": int(time.time() * 1000),
             "temperature_c": read_pi_temperature_c(),
@@ -126,6 +136,10 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
             "motor_mode": "dry_run",
             "left_norm": motor.left,
             "right_norm": motor.right,
+            "gnss_status": gnss_snap["status"],
+            "gnss_label": gnss_snap["rtk_label"],
+            "gnss_satellites": gnss_snap["satellites"],
+            "ntrip": gnss_snap["ntrip"],
         })
         return state
 
@@ -137,8 +151,9 @@ def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Appli
     async def handle_location(request: web.Request) -> web.Response:
         if not check_auth(request, expected_token):
             return web.json_response({"error": "unauthorized"}, status=401)
-        # GNSS serial receiver is wired in a subsequent milestone once hardware cable is active.
-        return web.json_response({"status": "no_fix"}, status=503, headers={"Cache-Control": "no-store"})
+        snap = gnss_svc.snapshot()
+        code = 200 if snap["status"] == "fix" else 503
+        return web.json_response(snap, status=code, headers={"Cache-Control": "no-store"})
 
     async def handle_teleop(request: web.Request) -> web.StreamResponse:
         if not check_auth(request, expected_token):

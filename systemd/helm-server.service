@@ -12,6 +12,7 @@ Environment=HELM_PORT=8891
 Environment=HELM_TOKEN_FILE=/etc/helm/viewer-token
 Environment=HELM_TLS_CERT=/etc/helm/server.crt
 Environment=HELM_TLS_KEY=/etc/helm/server.key
+EnvironmentFile=-/etc/helm/rtk.env
 ExecStart=/usr/bin/python3 -m helm_pi.server
 Restart=always
 RestartSec=2

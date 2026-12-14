@@ -1,0 +1,16 @@
+[Unit]
+Description=Helm GStreamer Camera Publisher (%i)
+After=helm-media.service
+Requires=helm-media.service
+
+[Service]
+User=james
+SupplementaryGroups=video
+EnvironmentFile=/etc/helm/%i.env
+ExecStart=/opt/helm/scripts/publish-camera.sh %i
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Helm MediaMTX WebRTC Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=james
+ExecStart=/usr/local/bin/mediamtx /etc/helm/mediamtx.yml
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

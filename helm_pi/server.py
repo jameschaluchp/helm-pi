@@ -1,0 +1,152 @@
+import asyncio
+import hmac
+import json
+import os
+import ssl
+import time
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from helm_pi.motor import DryRunMotorDriver, diff_drive_mix
+from helm_pi.safety import SafetyConfig, SafetyGate
+
+
+def read_pi_temperature_c() -> float | None:
+    thermal = Path("/sys/class/thermal/thermal_zone0/temp")
+    if not thermal.exists():
+        return None
+    try:
+        return round(int(thermal.read_text().strip()) / 1000.0, 1)
+    except (OSError, ValueError):
+        return None
+
+
+def check_auth(request: web.Request, expected_token: str) -> bool:
+    if not expected_token:
+        return False
+    provided = request.headers.get("Authorization", "")
+    expected = f"Bearer {expected_token}"
+    return hmac.compare_digest(provided.encode(), expected.encode())
+
+
+def create_app(expected_token: str, gate: SafetyGate | None = None) -> web.Application:
+    app = web.Application()
+    safety = gate or SafetyGate(SafetyConfig())
+    motor = DryRunMotorDriver()
+    app["safety"] = safety
+    app["motor"] = motor
+
+    async def watchdog_loop(app_ref: web.Application) -> None:
+        try:
+            while True:
+                lin, ang, _ = safety.evaluate(time.monotonic())
+                if lin == 0.0 and ang == 0.0:
+                    motor.stop_all()
+                else:
+                    left, right = diff_drive_mix(lin, ang)
+                    motor.set_wheels(left, right)
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            motor.stop_all()
+
+    async def on_startup(app_ref: web.Application) -> None:
+        app_ref["watchdog_task"] = asyncio.create_task(watchdog_loop(app_ref))
+
+    async def on_cleanup(app_ref: web.Application) -> None:
+        task = app_ref.get("watchdog_task")
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        motor.stop_all()
+
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+
+    def current_status() -> dict:
+        _, _, state = safety.evaluate(time.monotonic())
+        state.update({
+            "timestamp_ms": int(time.time() * 1000),
+            "temperature_c": read_pi_temperature_c(),
+            "motor_mode": "dry_run",
+            "left_norm": motor.left,
+            "right_norm": motor.right,
+        })
+        return state
+
+    async def handle_status(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        return web.json_response(current_status(), headers={"Cache-Control": "no-store"})
+
+    async def handle_location(request: web.Request) -> web.Response:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        # GNSS serial receiver is wired in a subsequent milestone once hardware cable is active.
+        return web.json_response({"status": "no_fix"}, status=503, headers={"Cache-Control": "no-store"})
+
+    async def handle_teleop(request: web.Request) -> web.StreamResponse:
+        if not check_auth(request, expected_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        ws = web.WebSocketResponse(heartbeat=5.0)
+        await ws.prepare(request)
+
+        async def broadcaster():
+            while not ws.closed:
+                await ws.send_json(dict(current_status(), type="state"))
+                await asyncio.sleep(0.10)
+
+        task = asyncio.create_task(broadcaster())
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except json.JSONDecodeError:
+                    continue
+                kind = data.get("type")
+                if kind == "ping":
+                    await ws.send_json({"type": "pong", "ts_ms": data.get("ts_ms")})
+                elif kind == "stop":
+                    safety.stop_now()
+                elif kind == "cmd":
+                    safety.receive_cmd(
+                        linear_mps=float(data.get("linear_mps", 0.0)),
+                        angular_rps=float(data.get("angular_rps", 0.0)),
+                        hold=bool(data.get("hold", False)),
+                        brake=bool(data.get("brake", False)),
+                        now_s=time.monotonic(),
+                    )
+        finally:
+            task.cancel()
+            safety.stop_now()
+            motor.stop_all()
+        return ws
+
+    app.router.add_get("/api/status", handle_status)
+    app.router.add_get("/api/location", handle_location)
+    app.router.add_get("/api/teleop", handle_teleop)
+    return app
+
+
+def main() -> None:
+    host = os.environ.get("HELM_BIND_HOST", "0.0.0.0")
+    port = int(os.environ.get("HELM_PORT", "8891"))
+    token_file = Path(os.environ.get("HELM_TOKEN_FILE", "/etc/helm/viewer-token"))
+    cert_file = Path(os.environ.get("HELM_TLS_CERT", "/etc/helm/server.crt"))
+    key_file = Path(os.environ.get("HELM_TLS_KEY", "/etc/helm/server.key"))
+
+    token = token_file.read_text().strip()
+    ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_ctx.load_cert_chain(cert_file, key_file)
+
+    app = create_app(token)
+    web.run_app(app, host=host, port=port, ssl_context=ssl_ctx)
+
+
+if __name__ == "__main__":
+    main()

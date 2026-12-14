@@ -1,0 +1,25 @@
+from helm_pi.motor import encode_motor_cmd, parse_uno_status, xor_checksum
+
+
+def test_encode_motor_cmd_checksum_and_clamp():
+    raw, lp, rp = encode_motor_cmd(0.5, -1.5)
+    assert lp == 128
+    assert rp == -255
+    text = raw.decode("ascii").strip()
+    prefix, crc = text.rsplit(" ", 1)
+    assert prefix == "M 128 -255"
+    assert crc == xor_checksum(prefix)
+
+
+def test_parse_uno_status_valid_and_invalid():
+    parsed = parse_uno_status("OK 128 -128 F R 0\n")
+    assert parsed == {
+        "left_pwm": 128,
+        "right_pwm": -128,
+        "dir_l": "F",
+        "dir_r": "R",
+        "estop": False,
+    }
+    estop = parse_uno_status("OK 0 0 S S 1")
+    assert estop is not None and estop["estop"] is True
+    assert parse_uno_status("ERR CRC") is None

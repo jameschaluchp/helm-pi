@@ -181,7 +181,8 @@ def parse_gsv(sentence: str) -> Optional[tuple[str, int]]:
 def find_gnss_port(configured: str) -> Optional[str]:
     if configured and configured.lower() != "auto":
         return configured if os.path.exists(configured) else None
-    for pattern in ("/dev/serial/by-id/*u-blox*", "/dev/serial/by-id/*ublox*", "/dev/ttyACM*"):
+    # Match u-blox USB serial IDs only so GNSS never claims an Arduino Uno on /dev/ttyACM0.
+    for pattern in ("/dev/serial/by-id/*u-blox*", "/dev/serial/by-id/*ublox*"):
         matches = sorted(glob.glob(pattern))
         if matches:
             return matches[0]

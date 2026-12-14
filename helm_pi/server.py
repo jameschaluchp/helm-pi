@@ -9,7 +9,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from helm_pi.gnss import GnssService
-from helm_pi.motor import DryRunMotorDriver, diff_drive_mix
+from helm_pi.motor import ArduinoMotorDriver, MotorDriver, diff_drive_mix
 from helm_pi.safety import SafetyConfig, SafetyGate
 
 
@@ -78,10 +78,11 @@ def create_app(
     expected_token: str,
     gate: SafetyGate | None = None,
     gnss: GnssService | None = None,
+    motor_driver: MotorDriver | None = None,
 ) -> web.Application:
     app = web.Application()
     safety = gate or SafetyGate(SafetyConfig())
-    motor = DryRunMotorDriver()
+    motor = motor_driver or ArduinoMotorDriver()
     gnss_svc = gnss or GnssService()
     cpu_sampler = CpuSampler()
     app["safety"] = safety
@@ -92,6 +93,10 @@ def create_app(
         tick = 0
         try:
             while True:
+                if getattr(motor, "estop", False):
+                    safety.set_physical_estop(True)
+                else:
+                    safety.set_physical_estop(False)
                 lin, ang, _ = safety.evaluate(time.monotonic())
                 if lin == 0.0 and ang == 0.0:
                     motor.stop_all()
@@ -106,6 +111,8 @@ def create_app(
             motor.stop_all()
 
     async def on_startup(app_ref: web.Application) -> None:
+        if hasattr(motor, "start"):
+            motor.start()
         app_ref["watchdog_task"] = asyncio.create_task(watchdog_loop(app_ref))
         gnss_svc.start(asyncio.get_running_loop())
 
@@ -119,6 +126,8 @@ def create_app(
                 pass
         await gnss_svc.stop()
         motor.stop_all()
+        if hasattr(motor, "close"):
+            motor.close()
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -133,9 +142,13 @@ def create_app(
             "cpu_pct": cpu_sampler.percent,
             "mem_used_mb": mem_used_mb,
             "mem_total_mb": mem_total_mb,
-            "motor_mode": "dry_run",
+            "motor_mode": getattr(motor, "mode", "dry_run"),
             "left_norm": motor.left,
             "right_norm": motor.right,
+            "motor_left_pwm": getattr(motor, "left_pwm", 0),
+            "motor_right_pwm": getattr(motor, "right_pwm", 0),
+            "motor_dir_l": getattr(motor, "dir_l", "S"),
+            "motor_dir_r": getattr(motor, "dir_r", "S"),
             "gnss_status": gnss_snap["status"],
             "gnss_label": gnss_snap["rtk_label"],
             "gnss_satellites": gnss_snap["satellites"],
